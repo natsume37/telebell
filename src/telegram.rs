@@ -133,10 +133,14 @@ impl Telegram {
             Err(out) => out,
         }
     }
-    async fn control<T: DeserializeOwned>(&self, method: &'static str, body: Value) -> Result<T> {
+    async fn control<T: DeserializeOwned>(
+        &self,
+        method: &'static str,
+        body: Value,
+    ) -> Result<T, ControlFailure> {
         self.request(method, body)
             .await
-            .map_err(|e| ControlFailure(method, e).into())
+            .map_err(|e| ControlFailure(method, e))
     }
     async fn hook_url(&self) -> Result<String> {
         Ok(self.control::<Hook>("getWebhookInfo", json!({})).await?.url)
@@ -174,8 +178,8 @@ impl Telegram {
             let intent = desired.clone();
             db.call(move |sql| db::set(sql, "pending_hook", intent))
                 .await?;
-            let ok: bool = self
-                .control(
+            let registration = self
+                .control::<bool>(
                     "setWebhook",
                     json!({
                         "url": desired,
@@ -184,8 +188,22 @@ impl Telegram {
                         "drop_pending_updates": false
                     }),
                 )
-                .await?;
-            ensure!(ok, "webhook registration rejected");
+                .await;
+            // Only a success or a lost receipt can leave the new URL active.
+            if !matches!(
+                registration,
+                Ok(true) | Err(ControlFailure(_, Outcome::Unknown))
+            ) {
+                // Preserve a previous unconfirmed registration observed on Telegram.
+                let prior = if active == pending {
+                    pending
+                } else {
+                    String::new()
+                };
+                db.call(move |sql| db::set(sql, "pending_hook", prior))
+                    .await?;
+            }
+            ensure!(registration?, "webhook registration rejected");
         } else if !active.is_empty() {
             let ok: bool = self
                 .control("deleteWebhook", json!({"drop_pending_updates":false}))

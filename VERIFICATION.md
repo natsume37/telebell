@@ -6,8 +6,8 @@
 
 | 目标 | 构建与检查 | 实际运行 |
 | --- | --- | --- |
-| macOS ARM64 | 通过，Mach-O arm64，构建最低版本标记 11.0 | ARM64 原生测试 17 项通过，离线命令通过 |
-| macOS x86_64 | 通过，Mach-O x86_64，构建最低版本标记 10.12 | Rosetta 转译下 17 项通过，离线命令通过。未用 Intel 实机 |
+| macOS ARM64 | 通过，Mach-O arm64，构建最低版本标记 11.0 | ARM64 原生测试 21 项通过，离线命令通过 |
+| macOS x86_64 | 通过，Mach-O x86_64，构建最低版本标记 10.12 | Rosetta 转译下 21 项通过，离线命令通过。未用 Intel 实机 |
 | Linux x86_64、ARM64 | 通过，两个 ELF 架构及动态依赖已核对。最高 glibc 引用版本为 2.28 | 未在 Linux 系统运行 |
 | Windows x86_64、ARM64 | 通过，两个 PE32+ 控制台程序已核对架构及导入表，使用系统 UCRT，无额外 libunwind.dll 依赖 | 未在 Windows 系统运行 |
 | Docker linux/amd64、linux/arm64 | 静态 musl ELF 无动态解释器和运行库依赖。两份 Docker 归档、一个双架构 OCI 归档和 Compose 配置通过离线检查 | 未向仓库外的 Docker 虚拟机传递项目，未实测镜像导入、启动、端口和卷持久化 |
@@ -16,7 +16,7 @@
 
 ## 功能测试
 
-`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 通过。Clippy 使用宿主机目标。以下命令在两个 macOS 目标分别执行同一套 17 个测试，均为零失败、零跳过。默认 16 个测试，`--include-ignored` 额外启用本机 HTTPS 代理测试。
+`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 通过。Clippy 使用宿主机目标。以下命令在两个 macOS 目标分别执行同一套 21 个测试，均为零失败、零跳过。默认 20 个测试，`--include-ignored` 额外启用本机 HTTPS 代理测试。
 
 ```sh
 cargo test --locked --target aarch64-apple-darwin --target x86_64-apple-darwin -- --include-ignored
@@ -30,6 +30,8 @@ cargo test --locked --target aarch64-apple-darwin --target x86_64-apple-darwin -
 | 重试与恢复 | 真实 TCP 对端读完请求后不发回执，验证未确认状态和重试。模拟发送中退出、迟到回执、明确拒绝、限流、次数耗尽、冷却重启、期限边界、领取后跨越期限、正文清理及历史回收 |
 | 服务重启 | 在回环服务中先绑定并投递，暂停投递后写入两条通知，停止服务任务，修改测试时钟条件并重新打开同一数据库，核实只补发仍有效的一条 |
 | HTTPS 入口 | 临时自签证书和 Python 本机反向代理。只放行回调路径时通知入口返回 404，显式放行后有正确凭据的通知返回 202，两类凭据不能交换使用 |
+
+本轮新增 4 项回归测试，覆盖 Webhook 注册明确拒绝和回执丢失两种结果、限流期间重启、队列满时回收过期任务。重跑审查时的本机模拟场景，确认切回长轮询时保留了其他客户端登记的同名地址，队列可在定期清理前接收新通知。模拟端要求等待 2 秒，修复前约 1.36 秒就收到第二次请求，修复后本次测得约 2.41 秒。持久化的限流截止时间按整秒保守计算，最多额外预留 1 秒。
 
 额外在两个 macOS 发布程序上执行版本、样例配置、状态汇总、按 ID 查询、非交互终端拒绝生成链接以及错误脱敏检查。测试 SQLite 夹具含虚构正文，确认命令输出不包含正文和输入凭据。Rosetta 下的 Rust 测试程序是 x86_64，外部 HTTPS 辅助脚本使用 ARM64 Python。
 

@@ -193,6 +193,66 @@ fn ttl_is_fixed_at_insert_and_rate_limit_survives_restart() {
     db::setup(&mut conn, &c, 108002).unwrap();
     assert!(db::claim(&mut conn, 108002).unwrap().is_none());
 }
+
+#[test]
+fn cooldown_covers_the_full_retry_interval_after_restart() {
+    let c = cfg(Mode::Polling);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cooldown.sqlite");
+    let mut sql = db::open(&file).unwrap();
+    db::setup(&mut sql, &c, 10).unwrap();
+    bound(&sql);
+    let msg = Event {
+        key: None,
+        ..event()
+    };
+    for _ in 0..2 {
+        db::submit(&mut sql, &msg, &c, 10).unwrap();
+    }
+    let first = db::claim(&mut sql, 10).unwrap().unwrap();
+    // A reply at 10.82s is stored as 10. The first safe whole second is 13.
+    db::finish(&mut sql, &first, Outcome::Limited(2), 10).unwrap();
+    drop(sql);
+    let mut sql = db::open(&file).unwrap();
+    db::setup(&mut sql, &c, 11).unwrap();
+    assert!(db::claim(&mut sql, 12).unwrap().is_none());
+    let next = db::claim(&mut sql, 13).unwrap().unwrap();
+    assert_ne!(next.id, first.id);
+    db::finish(&mut sql, &next, Outcome::Sent, 13).unwrap();
+    assert_eq!(db::claim(&mut sql, 13).unwrap().unwrap().id, first.id);
+}
+
+#[test]
+fn full_queue_reclaims_expired_jobs_but_keeps_inflight_and_dedup() {
+    let mut c = cfg(Mode::Polling);
+    c.queue_capacity = 1;
+    c.ttl_seconds = 2;
+    let mut sql = memory(&c);
+    bound(&sql);
+    let other = Event {
+        key: None,
+        ..event()
+    };
+    assert_eq!(
+        db::submit(&mut sql, &event(), &c, 0).unwrap(),
+        Accepted::Id(1)
+    );
+    assert_eq!(db::submit(&mut sql, &other, &c, 1).unwrap(), Accepted::Full);
+    assert_eq!(
+        db::submit(&mut sql, &other, &c, 2).unwrap(),
+        Accepted::Id(2)
+    );
+    assert_eq!(state(&sql, 1), ("expired".into(), None));
+    assert_eq!(
+        db::submit(&mut sql, &event(), &c, 2).unwrap(),
+        Accepted::Id(1)
+    );
+    let sending = db::claim(&mut sql, 3).unwrap().unwrap();
+    assert_eq!(db::submit(&mut sql, &other, &c, 4).unwrap(), Accepted::Full);
+    db::finish(&mut sql, &sending, Outcome::Sent, 4).unwrap();
+    assert_eq!(state(&sql, 2), ("sent".into(), None));
+}
+
 #[test]
 fn write_failure_cannot_commit_update_or_ack_notification() {
     let c = cfg(Mode::Polling);
@@ -224,6 +284,7 @@ async fn serve(router: Router) -> std::net::SocketAddr {
 #[derive(Default)]
 struct Mock {
     hook: String,
+    hook_reply: Option<Value>,
     messages: Vec<Value>,
     updates: Vec<Value>,
     next_error: Option<i64>,
@@ -240,6 +301,9 @@ async fn fake(c: &Config, m: Arc<Mutex<Mock>>) -> Telegram {
                 assert_eq!(input["drop_pending_updates"], false);
                 if method == "setWebhook" {
                     assert_eq!(input["secret_token"], HOOK);
+                    if let Some(response) = state.hook_reply.take() {
+                        return Json(response);
+                    }
                 }
                 state.hook = input["url"].as_str().unwrap_or_default().to_string();
                 json!(true)
@@ -434,6 +498,54 @@ async fn safe_switch_and_error_classification() {
                 | (500, Outcome::Unknown)
         ));
     }
+}
+
+#[tokio::test]
+async fn rejected_webhook_registration_does_not_authorize_removal() {
+    let mut c = cfg(Mode::Webhook);
+    let polling = cfg(Mode::Polling);
+    let mock = Arc::new(Mutex::new(Mock::default()));
+    let db = db::Db::start(memory(&c));
+    let tg = fake(&c, mock.clone()).await;
+    tg.connect(&c, &db).await.unwrap();
+    let new_url = "https://other.example.org/telegram";
+    c.webhook_url = Some(new_url.into());
+
+    for reply in [
+        json!({"ok":false,"error_code":400}),
+        json!({"ok":false,"error_code":429,"parameters":{"retry_after":3}}),
+        json!({"ok":true,"result":false}),
+    ] {
+        mock.lock().unwrap().hook = URL.into();
+        mock.lock().unwrap().hook_reply = Some(reply);
+        assert!(tg.connect(&c, &db).await.is_err());
+        // Another client registered the rejected URL independently.
+        mock.lock().unwrap().hook = new_url.into();
+        assert!(tg.connect(&polling, &db).await.is_err());
+        assert_eq!(mock.lock().unwrap().hook, new_url);
+    }
+    mock.lock().unwrap().hook = URL.into();
+    tg.connect(&polling, &db).await.unwrap();
+    assert!(mock.lock().unwrap().hook.is_empty());
+}
+
+#[tokio::test]
+async fn ambiguous_webhook_registration_can_still_be_recovered() {
+    let c = cfg(Mode::Webhook);
+    let mock = Arc::new(Mutex::new(Mock::default()));
+    let db = db::Db::start(memory(&c));
+    let tg = fake(&c, mock.clone()).await;
+    mock.lock().unwrap().hook_reply = Some(json!({"ok":false,"error_code":500}));
+    assert!(tg.connect(&c, &db).await.is_err());
+    // Telegram applied the change, but the successful response was lost.
+    mock.lock().unwrap().hook = URL.into();
+    // A subsequent rejected change must preserve that observed registration.
+    let mut replacement = cfg(Mode::Webhook);
+    replacement.webhook_url = Some("https://other.example.org/telegram".into());
+    mock.lock().unwrap().hook_reply = Some(json!({"ok":false,"error_code":400}));
+    assert!(tg.connect(&replacement, &db).await.is_err());
+    tg.connect(&cfg(Mode::Polling), &db).await.unwrap();
+    assert!(mock.lock().unwrap().hook.is_empty());
 }
 
 #[tokio::test]

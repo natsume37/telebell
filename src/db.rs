@@ -157,7 +157,8 @@ pub fn submit(db: &mut Connection, e: &Event, c: &Config, now: i64) -> Result<Ac
             });
         }
     }
-    if pending(&tx)? >= c.queue_capacity {
+    if !has_capacity(&tx, c.queue_capacity, now)? {
+        tx.commit()?;
         return Ok(Accepted::Full);
     }
     let id = insert(&tx, e, owner, c, now)?;
@@ -171,6 +172,17 @@ pub fn pending(tx: &Connection) -> Result<i64> {
         |r| r.get(0),
     )?)
 }
+
+pub fn has_capacity(tx: &Connection, limit: i64, now: i64) -> Result<bool> {
+    let count = pending(tx)?;
+    if count < limit {
+        return Ok(true);
+    }
+    // Reclaim queued jobs without waiting for the periodic sweep. In-flight jobs still count.
+    let released = finish_expired_or_exhausted(tx, now)?;
+    Ok(count - released < limit)
+}
+
 pub fn insert(tx: &Connection, e: &Event, owner: i64, c: &Config, now: i64) -> Result<i64> {
     tx.execute(
         "INSERT INTO jobs(source,event_key,fingerprint,body,owner,created,expires,due,attempt_limit)
@@ -241,13 +253,18 @@ pub enum Outcome {
 fn delay(attempt: i64) -> i64 {
     (2i64.pow(attempt.clamp(1, 12) as u32)).min(3600)
 }
-pub fn sweep(tx: &Connection, now: i64) -> Result<()> {
-    tx.execute(
+fn finish_expired_or_exhausted(tx: &Connection, now: i64) -> Result<i64> {
+    let changed = tx.execute(
         "UPDATE jobs SET state=CASE WHEN uncertain THEN 'unknown'
         WHEN expires<=?1 THEN 'expired' ELSE 'failed' END,body=NULL,finished=?1
         WHERE state='queued' AND (expires<=?1 OR attempts>=attempt_limit)",
         [now],
     )?;
+    Ok(changed as i64)
+}
+
+pub fn sweep(tx: &Connection, now: i64) -> Result<()> {
+    finish_expired_or_exhausted(tx, now)?;
     tx.execute("DELETE FROM jobs WHERE finished<=?", [now - 7 * 86400])?;
     tx.execute("DELETE FROM updates WHERE handled<=?", [now - 7 * 86400])?;
     if number(tx, "invite_end")? > 0 && number(tx, "invite_end")? <= now {
@@ -305,7 +322,8 @@ pub fn finish(db: &mut Connection, j: &Job, out: Outcome, now: i64) -> Result<()
         Outcome::Sent => Some("sent"),
         Outcome::Permanent => Some("failed"),
         Outcome::Limited(wait) => {
-            next = now.saturating_add(wait.max(1));
+            // now is truncated to seconds. Round up so retry_after is never cut short.
+            next = now.saturating_add(wait.max(1)).saturating_add(1);
             set(&tx, "cooldown", next)?;
             None
         }

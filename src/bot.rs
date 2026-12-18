@@ -123,7 +123,10 @@ fn command(tx: &Connection, c: &Config, msg: Message, now: i64, uptime: u64) -> 
         }
     };
     // Keep a few places for owner commands even when the public queue is full.
-    anyhow::ensure!(db::pending(tx)? < c.queue_capacity + 16, "queue full");
+    anyhow::ensure!(
+        db::has_capacity(tx, c.queue_capacity + 16, now)?,
+        "queue full"
+    );
     db::insert(
         tx,
         &Event {
