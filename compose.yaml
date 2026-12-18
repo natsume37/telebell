@@ -1,0 +1,30 @@
+services:
+  telebell:
+    image: telebell:0.1.0
+    pull_policy: never
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      TELEBELL_BOT_TOKEN: ${TELEBELL_BOT_TOKEN:?set TELEBELL_BOT_TOKEN}
+      TELEBELL_PUSH_KEY: ${TELEBELL_PUSH_KEY:?set TELEBELL_PUSH_KEY}
+      TELEBELL_WEBHOOK_SECRET: ${TELEBELL_WEBHOOK_SECRET:-}
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - state:/data
+      - type: bind
+        source: ./telebell.container.toml
+        target: /telebell.toml
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [relay]
+
+volumes:
+  state: {}
+networks:
+  relay:
+    driver: bridge

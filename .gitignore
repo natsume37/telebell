@@ -1,0 +1,14 @@
+/.local/
+/target/
+/dist/
+/data/
+/telebell.toml
+/telebell.container.toml
+/.env
+/.env.*
+__pycache__/
+*.sqlite*
+*.db
+*.db-*
+*.log
+.DS_Store

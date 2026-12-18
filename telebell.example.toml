@@ -1,0 +1,17 @@
+# Keep credentials outside this file. "env:NAME" reads a process environment variable.
+bot_token = "env:TELEBELL_BOT_TOKEN"
+# owner_id = 123456789   # optional Telegram user ID, never a group or username
+listen = "127.0.0.1:8787"
+data_dir = "data"        # relative to this file
+mode = "polling"         # polling or webhook
+# webhook_url = "https://example.org/telegram"
+# webhook_secret = "env:TELEBELL_WEBHOOK_SECRET"
+
+ttl_seconds = 86400
+max_attempts = 32
+queue_capacity = 1000
+requests_per_minute = 60
+
+[sources]
+backup = "env:TELEBELL_PUSH_KEY"
+# builds = "env:TELEBELL_BUILD_KEY"

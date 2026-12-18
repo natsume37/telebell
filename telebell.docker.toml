@@ -1,0 +1,11 @@
+# Compose publishes this port only on the host's loopback interface.
+listen = "0.0.0.0:8787"
+data_dir = "/data"
+bot_token = "env:TELEBELL_BOT_TOKEN"
+# owner_id = 123456789
+mode = "polling"
+# webhook_url = "https://example.org/telegram"
+# webhook_secret = "env:TELEBELL_WEBHOOK_SECRET"
+
+[sources]
+backup = "env:TELEBELL_PUSH_KEY"

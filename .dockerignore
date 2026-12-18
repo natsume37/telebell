@@ -1,0 +1,8 @@
+**
+!Dockerfile
+!dist/
+dist/*
+!dist/layers/
+dist/layers/*
+!dist/layers/amd64.tar
+!dist/layers/arm64.tar
