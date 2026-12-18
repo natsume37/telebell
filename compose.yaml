@@ -1,6 +1,6 @@
 services:
   telebell:
-    image: telebell:0.1.0
+    image: ${TELEBELL_IMAGE:-telebell:0.1.0}
     pull_policy: never
     restart: unless-stopped
     read_only: true

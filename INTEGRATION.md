@@ -8,62 +8,47 @@
 构建服务 ── 来源密钥 B ──┘
 ```
 
-**已经有管理员提供的通知地址和密钥？** 直接到第 2 步。先在本机用 curl 验证接口，再选一种语言接入。
+已经有服务地址和推送密钥的开发者可以跳到[第 2 步](#2-配置调用方)。在 CLI、单文件客户端和原生 HTTP 中任选一种。
 
 ## 1. 服务维护者只需配置一次
 
-1. 通过 Telegram 的 [BotFather](https://t.me/BotFather) 创建专用机器人，保存 Bot Token。准备一串独立随机字符串作为第一个来源的推送密钥，例如在私密终端用 `openssl rand -hex 32` 生成并保存到密码管理器。
-2. 原生安装包解压后进入对应目录。当前源码工作区已编译的 Apple Silicon 版本也可直接使用，在项目根目录设置 `BELL=./target/aarch64-apple-darwin/release/telebell`。其他系统和 Docker 的安装方式见 [README](README.md)。
-3. 以下 Bash / Zsh 命令默认在解压目录运行。两次输入依次为 Bot Token 和推送密钥，终端不会回显。保留原有配置，首次才需要复制样例。默认使用长轮询，无需公网回调。
+1. 在 [BotFather](https://t.me/BotFather) 创建机器人。下载对应平台的压缩包，校验后解压到自己的私有目录。详细步骤见 [README](README.md#快速开始)。
+2. 在私密终端运行 `./telebell init`，隐藏输入 Bot Token，保存生成的推送密钥。此模式会将凭据明文保存在 `telebell.toml`。希望通过环境变量注入凭据时改用 `./telebell init --env`。
+3. 运行 `./telebell run`，等待 `Telegram ready`，用 Telegram 打开一次性绑定链接。已配置 `owner_id` 时用该账号私聊机器人发送 `/start`。私聊发送 `/test` 检查投递。
+4. 只将完整通知地址和对应的来源密钥交给调用方。**Bot Token、绑定链接和配置文件留在服务端。**
 
-```sh
-BELL=${BELL:-./telebell}
-cp -n telebell.example.toml telebell.toml
-chmod 600 telebell.toml
-printf 'Bot Token > '
-read -rs TELEBELL_BOT_TOKEN
-printf '\nPush key > '
-read -rs TELEBELL_PUSH_KEY
-printf '\n'
-export TELEBELL_BOT_TOKEN TELEBELL_PUSH_KEY
-"$BELL" check && "$BELL" run
-```
+第二个项目接入时，在已有 `[sources]` 下增加来源，例如 `builds = "env:TELEBELL_BUILD_KEY"`。保留原有密钥，给服务进程注入新增变量并重启。各项目都可以用同名的 `TELEBELL_PUSH_KEY` 环境变量保存各自的密钥。一个实例只投递给一位主人。
 
-4. `check` 只做本地检查。`run` 会连接真实 Telegram，检查并按配置管理回调。保持此终端运行。未设置 `owner_id` 时，在私密终端打开显示的一次性链接，5 分钟内点击「开始」。后台运行时用相同配置在交互终端执行 `"$BELL" link` 获取链接。若已在配置文件顶层填了数字 `owner_id`，请用指定账号直接私聊机器人发送 `/start`。
-5. 在机器人私聊发送 `/test`。收到测试消息后，将通知地址和来源密钥交给对应后端。**Bot Token 和绑定链接都不要交给业务项目。**
+## 2. 配置调用方
 
-第二个项目接入时，在已有 `[sources]` 下增加一个不同的来源名称，例如新增 `builds` 这一行。给 TeleBell 进程注入新的环境变量并重启。把该密钥单独交给构建服务。每个调用方都可用自己的 `TELEBELL_PUSH_KEY` 来读取分给它的值。
-
-```toml
-[sources]
-backup = "env:TELEBELL_PUSH_KEY"
-builds = "env:TELEBELL_BUILD_KEY"
-```
-
-同一个实例的全部来源都投递到同一位主人。需要不同收件人时，应使用独立的机器人、端口和数据目录。
-
-## 2. 调用方用 curl 发第一条通知
-
-在业务进程所在的终端设置两个环境变量。`TELEBELL_URL` 是下面这些客户端示例约定的完整地址，包含 `/notify`。它不改变服务端的监听配置。`TELEBELL_PUSH_KEY` 填运维提供的来源密钥。
+在业务项目或定时任务中设置以下环境变量。示例供 Bash 或 Zsh 临时测试，实际凭据由运行环境注入。
 
 ```sh
 export TELEBELL_URL='http://127.0.0.1:8787/notify'
-printf 'Push key > '
-read -rs TELEBELL_PUSH_KEY
-printf '\n'
-export TELEBELL_PUSH_KEY
+{
+  printf 'Push key > '
+  read -rs TELEBELL_PUSH_KEY
+  printf '\n'
+  export TELEBELL_PUSH_KEY
+}
 ```
 
-只发一行文本时，使用以下命令。它通过标准输入传递认证头，避免将密钥放进 curl 参数。
+CLI 和单文件客户端都默认使用上面的本机地址。远程服务请设置完整的 HTTPS 地址，路径以 `/notify` 结尾。不要在 URL 内放密钥或查询参数。不同主机或容器的 `127.0.0.1` 指向各自的运行环境。
+
+### 脚本和 CI
+
+只需要能访问服务的同平台原生程序。调用方不需要服务器配置文件。
 
 ```sh
-printf 'Authorization: Bearer %s\n' "$TELEBELL_PUSH_KEY" |
-  curl -q -sS -i --max-time 5 -H @- \
-    -H 'Content-Type: text/plain; charset=utf-8' \
-    --data-binary '来自备份服务的第一条通知' "$TELEBELL_URL"
+./telebell send "备份完成"
+printf '磁盘空间不足' | ./telebell send --title "备份失败" --idempotency-key backup-run-42-failed
 ```
 
-带标题和事件 ID 的 JSON 写法如下。接下来的三个代码示例提交同一事件，连续执行只会创建一条告警。想触发新告警就换一个事件 ID。
+成功时只输出通知 ID，失败时返回非零退出码。读取管道会保留末尾换行，同一事件请保持文本一致。
+
+### 直接调用 HTTP
+
+仅使用 HTTP 时无需下载 TeleBell。下列示例从标准输入传递认证头。
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$TELEBELL_PUSH_KEY" |
@@ -73,76 +58,40 @@ printf 'Authorization: Bearer %s\n' "$TELEBELL_PUSH_KEY" |
     --data-binary '{"title":"备份失败","content":"磁盘空间不足"}' "$TELEBELL_URL"
 ```
 
-看到 `HTTP/1.1 202 Accepted` 和类似 `{"id":42}` 的响应，说明该事件已入队，或已找到同一条事件的原记录。请记下实际返回的通知 ID。主人在 Telegram 里会看到标题和正文分两行显示。**202 只能确认接收，不能证明 Telegram 已送达。** 本机可用 `./telebell status --id 42` 查看处理结果，替换为实际的程序路径和通知 ID。
+`202 Accepted` 和 `{"id":42}` 表示成功接收或命中同一事件的原记录。只有服务端能用 `./telebell status --id 42` 查询后续投递状态，请换成实际返回的 ID。
 
 ## 3. 在业务代码的失败分支调用
 
-下面三种语言任选一种。把 `42` 换成任务系统已经生成的运行 ID，同一次失败重试时保留这个 ID。每个示例都在收到 202 时返回通知 ID，其他响应会报错。生产中把返回的通知 ID 与业务任务 ID 一起记录，按第 4 节处理失败。
+复制所需的单个文件到后端项目，也可下载发行附件中的同名文件。它们只依赖运行时自带的 HTTP 功能，默认超时 5 秒，禁止跟随重定向。每次调用仅提交一次。成功返回通知 ID，失败抛出异常。简单通知可以只传正文。
 
-### Node.js 20+ 或 TypeScript 后端
+下面各示例使用相同的事件 ID 和文本，同一来源在去重保留期内只会创建一条通知。把 `42` 替换成业务系统生成的运行 ID。
 
-保存为 `notify.mjs` 并运行 `node notify.mjs`。使用运行时内置的 fetch。可在 TypeScript 的服务端模块里给三个参数加上 `string` 类型。
+### TypeScript · Node.js 20+
 
-```js
-async function notify(eventId, title, content) {
-  const { TELEBELL_URL: url, TELEBELL_PUSH_KEY: key } = process.env;
-  if (!url || !key) throw new Error("缺少通知地址或密钥");
-  const response = await fetch(url, {
-    method: "POST",
-    redirect: "error",
-    signal: AbortSignal.timeout(5000),
-    headers: {
-      "Authorization": "Bearer " + key,
-      "Content-Type": "application/json",
-      "Idempotency-Key": eventId,
-    },
-    body: JSON.stringify({ title, content }),
-  });
-  if (response.status !== 202) {
-    throw new Error("TeleBell HTTP " + response.status);
-  }
-  return (await response.json()).id;
-}
+将 [telebell.ts](clients/telebell.ts) 放在当前模块旁，按项目的 TypeScript 配置编译。在异步函数中调用。采用 NodeNext ESM 时导入路径写作 `./telebell.js`。
+
+```ts
+import { notify } from "./telebell.js";
 
 const runId = 42;
-console.log(await notify("backup-run-" + runId + "-failed", "备份失败", "磁盘空间不足"));
+const id = await notify("磁盘空间不足", {
+  title: "备份失败",
+  idempotencyKey: `backup-run-${runId}-failed`,
+});
+console.log(id);
 ```
 
-### Python 3
+### Python 3.9+
 
-保存为 `notify.py` 并运行 `python3 notify.py`。只用标准库，拒绝自动跟随重定向。
+将 [telebell.py](clients/telebell.py) 放在业务脚本旁。只使用标准库。
 
 ```python
-import json
-import os
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from telebell import notify
 
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args):
-        return None
-
-
-def notify(event_id, title, content):
-    request = Request(
-        os.environ["TELEBELL_URL"],
-        data=json.dumps({"title": title, "content": content}).encode("utf-8"),
-        headers={
-            "Authorization": "Bearer " + os.environ["TELEBELL_PUSH_KEY"],
-            "Content-Type": "application/json",
-            "Idempotency-Key": event_id,
-        },
-        method="POST",
-    )
-    with build_opener(NoRedirect).open(request, timeout=5) as response:
-        if response.status != 202:
-            raise RuntimeError(f"TeleBell HTTP {response.status}")
-        return json.load(response)["id"]
-
-
-if __name__ == "__main__":
-    run_id = 42
-    print(notify(f"backup-run-{run_id}-failed", "备份失败", "磁盘空间不足"))
+run_id = 42
+notification_id = notify("磁盘空间不足", title="备份失败",
+                         idempotency_key=f"backup-run-{run_id}-failed")
+print(notification_id)
 ```
 
 ### Rust 异步后端

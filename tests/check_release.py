@@ -66,6 +66,7 @@ version = meta["packages"][0]["version"]
 prefix = f"telebell-{version}"
 tag = "telebell:" + version
 checks = {}
+expected = set()
 for line in (dist / "SHA256SUMS").read_text().splitlines():
     digest, name = line.split("  ")
     check(Path(name).name == name and name not in checks, name)
@@ -74,12 +75,18 @@ for line in (dist / "SHA256SUMS").read_text().splitlines():
 
 
 def read(name):
+    expected.add(name)
     check(name in checks, "missing hash " + name)
     return (dist / name).read_bytes()
 
 
-for name in ["compose.yaml", "telebell.docker.toml"]:
-    check(read(name) == (root / name).read_bytes(), name)
+template = (root / "compose.yaml").read_text(encoding="utf-8")
+image_line = next(line for line in template.splitlines() if line.strip().startswith("image:"))
+expected_compose = template.replace(image_line, f"    image: ${{TELEBELL_IMAGE:-{tag}}}")
+check(read("compose.yaml") == expected_compose.encode(), "Compose file or image version mismatch")
+check(read("telebell.docker.toml") == (root / "telebell.docker.toml").read_bytes(), "Docker config")
+for name in ("telebell.ts", "telebell.py"):
+    check(read(name) == (root / "clients" / name).read_bytes(), name)
 
 blobs = untar(read(prefix + ".oci.tar"))
 
@@ -138,8 +145,10 @@ for entry in entries:
         check(all(bytes(root) not in item for item in files.values() if item), "local path " + stem)
         check("THIRD-PARTY.txt" in files, "notices")
         if platform != "docker":
-            for name in ["README.md", "telebell.example.toml"]:
+            for name in ["README.md", "INTEGRATION.md", "telebell.example.toml",
+                         "clients/telebell.ts", "clients/telebell.py"]:
                 check(files[name] == (root / name).read_bytes(), name)
         print(stem, "OK")
 check(seen == {"arm64", "amd64"}, "expected both platforms")
+check(set(checks) == expected, "unexpected files in SHA256SUMS")
 print("OCI graph, Docker archives and checksums OK")

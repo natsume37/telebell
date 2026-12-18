@@ -1,6 +1,6 @@
 # TeleBell
 
-**用一次 HTTP 请求，把脚本、定时任务和 CI 的通知发到你的 Telegram 私聊。**
+**用一条命令或一次 HTTP 请求，把脚本、定时任务和 CI 的通知发到你的 Telegram 私聊。**
 
 TeleBell 是用 Rust 编写的自托管服务。多个项目可以共用一个机器人，每个项目持有独立的推送密钥。一个实例只向绑定的主人发送私聊消息，调用方无需知道聊天 ID 或机器人的 Bot Token。
 
@@ -13,28 +13,21 @@ TeleBell 是用 Rust 编写的自托管服务。多个项目可以共用一个�
 [快速开始](#快速开始) · [发送通知](#发送通知) · [Docker 部署](#docker-部署) · [配置参考](#配置参考) · [接入 Webhook](#接入-webhook) · [投递状态](#状态与投递) · [常见问题](#常见问题)
 
 - **初次部署**建议保留默认的长轮询和本机监听。只需能主动访问 Telegram，无需公网域名。
-- **已有通知地址和推送密钥**的开发者可以直接看[发送通知](#发送通知)。源码仓库的[开发者接入指南](INTEGRATION.md)还提供 Node.js、Python 和 Rust 示例。
+- **已有通知地址和推送密钥**的开发者可以直接看[发送通知](#发送通知)。[开发者接入指南](INTEGRATION.md)提供 TypeScript、Python 单文件客户端和 Rust 示例。
 - **已入队的通知**保存在本地 SQLite，断网恢复或进程重启后继续投递。默认有效期 24 小时。回执丢失时优先补发，偶尔可能收到重复消息。
 
 ## 快速开始
 
 下面用一条「备份已完成」通知验证整个流程。**终端 A** 保持服务运行，**终端 B** 模拟业务项目发请求。使用容器时，用 [Docker 部署](#docker-部署)替代原生程序的安装和启动步骤。
 
-### 1. 准备程序
+### 1. 下载程序
 
-| 安装来源 | 操作 | 程序位置 |
-| --- | --- | --- |
-| Git 仓库或源码压缩包 | 进入含 `Cargo.toml` 的根目录，按下方命令构建 | `./target/release/telebell` |
-| macOS 或 Linux 原生包 | 校验后解压，进入解压目录 | `./telebell` |
-| Windows 原生包 | 校验后解压，在该目录打开 PowerShell | `.\telebell.exe` |
+本项目用版本标签触发自动构建和发布。以下文件名和镜像标签以 `0.1.0` 为例，使用其他版本时请替换版本号。
 
-**从源码构建**前，请准备好 rustup、系统 C 编译器和链接器。rustup 根据 `rust-toolchain.toml` 选择 Rust 1.97.1，Cargo 使用 `Cargo.lock` 锁定的依赖版本。Windows 生成的程序为 `.\target\release\telebell.exe`。
+从 [GitHub Releases](https://github.com/natsume37/telebell/releases) 选择已发布的版本，下载对应平台的原生包和 `SHA256SUMS`。私有仓库需要读取权限。只有 `Source code` 时可从源码构建。本地打包产物在 `dist/`。
 
-```sh
-cargo build --release --locked
-```
-
-**原生包**解压即可运行，无需安装 Rust、Python 或 SQLite。仓库不含预编译文件，本地打包产物位于 `dist/`。`uname -m` 显示 `x86_64` 时选 `amd64`，显示 `arm64` 或 `aarch64` 时选 `arm64`。
+- macOS 和 Linux 用 `uname -m` 查看架构。`x86_64` 选 `amd64`，`arm64` 或 `aarch64` 选 `arm64`。Windows 按系统架构选择 ZIP。
+- 校验后解压到自己的私有目录，进入该目录操作。原生包不需要另装 Rust、Python 或 SQLite。下面以 `./telebell` 为例，Windows PowerShell 请用 `.\telebell.exe`。
 
 <details>
 <summary>查看 0.1.0 的包名、系统要求与校验方式</summary>
@@ -53,16 +46,38 @@ cargo build --release --locked
 
 </details>
 
-### 2. 准备两份凭据
+<details>
+<summary>从源码构建</summary>
+
+准备 rustup、系统 C 编译器和链接器，在源码根目录执行 `cargo build --release --locked`。rustup 根据 `rust-toolchain.toml` 选择 Rust 1.97.1。将后文的命令路径换成 `./target/release/telebell`，Windows 对应 `.\target\release\telebell.exe`。
+
+</details>
+
+### 2. 初始化
+
+先私聊 [BotFather](https://t.me/BotFather)，用 `/newbot` 创建专用机器人。然后在**终端 A** 执行一次。
+
+```sh
+./telebell init
+```
+
+在提示符后输入 Bot Token，输入时不会回显。保存终端显示的随机推送密钥，稍后交给调用方。不要把 Bot Token 或整个配置文件交给调用方。
+
+**交互初始化会将两份凭据明文写入 `telebell.toml`。** Unix 下仅当前用户可读写，Windows 继承目录权限。请使用私有目录，避免录屏、提交配置或将密钥写入命令历史。已有文件不会被覆盖。已有配置可以直接进入第 3 步。
+
+#### 环境变量方式
+
+服务器、CI 或不希望将凭据写入文件时，用 `./telebell init --env` 替代交互初始化。标准输入、输出或错误流任一不是终端时也会自动采用该方式。生成的配置只引用环境变量，运行前需要设置两份凭据。Docker 已有配置模板，跳过 `init`，同样需要设置这两个变量。
 
 | 环境变量 | 如何取得 | 谁需要它 |
 | --- | --- | --- |
-| `TELEBELL_BOT_TOKEN` | 在 Telegram 私聊 [BotFather](https://t.me/BotFather)，用 `/newbot` 创建专用机器人 | 仅 TeleBell 服务端 |
-| `TELEBELL_PUSH_KEY` | 在私密终端执行一次 `openssl rand -hex 32`，或用密码管理器生成随机密钥 | TeleBell 和对应的调用方 |
+| `TELEBELL_BOT_TOKEN` | BotFather 返回的机器人令牌 | 仅 TeleBell 服务端 |
+| `TELEBELL_PUSH_KEY` | 使用密码管理器或在私密终端执行 `openssl rand -hex 32` 生成并保存 | TeleBell 和对应的调用方 |
 
-保存好生成的推送密钥，后面两个终端输入**同一个值**。不要把密钥放进前端代码、命令行参数、版本库或日志。下面的输入只在当前终端会话中生效，后台部署请通过进程管理器注入环境变量。
+<details>
+<summary>在当前终端设置环境变量</summary>
 
-在**终端 A** 的 Bash 或 Zsh 中执行以下命令，依次输入 Bot Token 和推送密钥。原生程序与 Docker 共用这一步。Windows 用户可直接使用下一节的 PowerShell 示例。
+Bash 或 Zsh 中执行以下命令。长期运行时请通过进程管理器注入变量。
 
 ```sh
 {
@@ -75,35 +90,22 @@ cargo build --release --locked
 }
 ```
 
-### 3. 终端 A 启动服务
-
-原生程序默认读取当前目录的 `telebell.toml`，首次使用从[配置样例](telebell.example.toml)复制。默认通过一次性链接绑定。若要限定账号，请先手动复制样例，在 `[sources]` 之前取消 `owner_id` 的注释并填入自己的 Telegram 数字用户 ID，详见[绑定机器人](#4-绑定机器人)。
-
-**macOS / Linux · Bash 或 Zsh**
-
-在设置好凭据的同一终端，进入解压目录或源码根目录。下面的命令会保留已有配置，优先使用当前目录的程序。
-
-```sh
-BELL=./telebell
-if [ ! -x "$BELL" ]; then BELL=./target/release/telebell; fi
-if [ ! -e telebell.toml ]; then cp telebell.example.toml telebell.toml; fi
-chmod 600 telebell.toml
-"$BELL" check && "$BELL" run
-```
-
-<details>
-<summary>Windows · PowerShell 7.1 及以上</summary>
+PowerShell 7.1 及以上版本可用以下命令。
 
 ```powershell
-$Bell = if (Test-Path .\telebell.exe) { '.\telebell.exe' } else { '.\target\release\telebell.exe' }
-if (!(Test-Path .\telebell.toml)) { Copy-Item .\telebell.example.toml .\telebell.toml }
 $env:TELEBELL_BOT_TOKEN = Read-Host 'Bot Token' -MaskInput
 $env:TELEBELL_PUSH_KEY = Read-Host 'Push key' -MaskInput
-& $Bell check
-if ($LASTEXITCODE -eq 0) { & $Bell run }
 ```
 
 </details>
+
+### 3. 终端 A 启动服务
+
+默认读取当前目录的 `telebell.toml`。若要限定绑定账号，启动前在 `[sources]` 之前取消 `owner_id` 的注释并填入自己的 Telegram 数字用户 ID。
+
+```sh
+./telebell run
+```
 
 `check` 只检查本地配置和环境变量，无法验证 Bot Token 是否有效。`run` 会连接 Telegram、按配置管理回调并投递已有任务。保持此终端运行。默认模式下，请等到日志出现 **`Telegram ready (polling)`** 再绑定。只看到 `TeleBell listening` 说明 HTTP 端口已打开，机器人可能还在连接中。
 
@@ -117,15 +119,13 @@ if ($LASTEXITCODE -eq 0) { & $Bell run }
 
 一次性链接的持有人可以发起绑定，请勿转发或截图分享。生成新链接会立即使旧链接失效。绑定会随数据目录保存，重启后无需重新绑定。
 
-收到绑定成功提示后，在私聊中发送 `/test`。看到「🔔 TeleBell 测试通知」说明机器人可以向你发消息。接下来用 HTTP 验证业务项目也能提交通知。
+收到绑定成功提示后，在私聊中发送 `/test`。看到「🔔 TeleBell 测试通知」说明机器人可以向你发消息。接下来用命令行或 HTTP 验证业务项目也能提交通知。
 
 ## 发送通知
 
-在**终端 B** 操作。这里只需要推送密钥。新终端通常不会继承终端 A 设置的变量。示例假设调用方和 TeleBell 在同一台主机上。远程调用时，把示例中的 URL 换成服务端提供的完整 HTTPS 地址，保留 `/notify` 路径。
+### 命令行发送
 
-### 纯文本
-
-Bash 或 Zsh 用户执行下面的命令。`curl` 从标准输入读取认证头，推送密钥不会出现在它的命令行参数中。
+在**终端 B** 进入程序所在目录，设置分配给调用方的推送密钥。同机默认向 `http://127.0.0.1:8787/notify` 提交。远程调用时把 `TELEBELL_URL` 换成完整 HTTPS 地址，保留 `/notify`。`send` 不读取服务端配置、Bot Token 或 SQLite。
 
 ```sh
 export TELEBELL_URL='http://127.0.0.1:8787/notify'
@@ -135,6 +135,33 @@ export TELEBELL_URL='http://127.0.0.1:8787/notify'
   printf '\n'
   export TELEBELL_PUSH_KEY
 }
+./telebell send "备份已完成"
+```
+
+支持标题、稳定的事件 ID 和 UTF-8 管道输入。省略正文时读取标准输入，保留原换行。敏感内容优先从标准输入传入。
+
+```sh
+./telebell send --title "备份失败" --idempotency-key backup-run-42-failed "磁盘空间不足"
+printf '文件数 120\n耗时 15 秒' | ./telebell send --title "备份报告"
+./telebell send -- "- 以短横线开头的正文"
+```
+
+Windows PowerShell 7.1 及以上可用以下命令。
+
+```powershell
+$env:TELEBELL_PUSH_KEY = Read-Host 'Push key' -MaskInput
+.\telebell.exe send "备份已完成"
+```
+
+**成功时标准输出只有通知 ID**，退出码为 0，表示服务已接收或命中原记录。请求失败、超时或回执无效时，错误写入标准错误，退出码为 1。客户端只提交一次，超时时间 5 秒。重试同一事件时沿用相同的事件 ID 和文本。用服务端的 `./telebell status --id 3` 查询实际状态，将 `3` 换成返回的 ID。
+
+在后端项目中可直接复制 [TypeScript](clients/telebell.ts) 或 [Python](clients/telebell.py) 单文件客户端，使用 `notify("备份已完成")`。具体示例见[接入指南](INTEGRATION.md)。
+
+### 用 HTTP 发送纯文本
+
+只用 HTTP 的调用方无需安装 TeleBell。设置上面的地址和推送密钥后，用 Bash 或 Zsh 执行以下命令。`curl` 从标准输入读取认证头。
+
+```sh
 printf 'Authorization: Bearer %s\n' "$TELEBELL_PUSH_KEY" |
   curl -q -sS -i --max-time 5 -H @- \
     -H 'Content-Type: text/plain; charset=utf-8' \
@@ -197,13 +224,26 @@ printf 'Authorization: Bearer %s\n' "$TELEBELL_PUSH_KEY" |
 
 ## Docker 部署
 
-准备 `compose.yaml`、`telebell.docker.toml` 和与 Docker 主机架构匹配的镜像归档，放到同一运行目录。示例 Compose 使用本地镜像，不会自动拉取。如果只有源码，先按源码仓库的[构建说明](VERIFICATION.md)生成归档。Dockerfile 也需要打包脚本在 `dist/layers/` 下生成的文件。
+准备 `compose.yaml` 和 `telebell.docker.toml`，放到同一运行目录。在终端 A 按[环境变量方式](#环境变量方式)设置 Bot Token 和推送密钥。以下两种方式任选其一，Compose 会使用准备好的本地镜像。
 
-在终端 A 按[准备两份凭据](#2-准备两份凭据)设置环境变量后，进入运行目录执行以下命令。ARM64 主机把文件名里的 `amd64` 换成 `arm64`。
+**从容器仓库拉取。** 版本发布到 [GitHub Container Registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) 后即可用同一标签拉取 linux/amd64 或 linux/arm64。私有镜像需要先用具备读取权限的账号登录 `ghcr.io`。在同一终端保留 `TELEBELL_IMAGE`，以便后续 Compose 命令使用相同镜像。
+
+```sh
+export TELEBELL_IMAGE=ghcr.io/natsume37/telebell:0.1.0
+docker pull "$TELEBELL_IMAGE"
+```
+
+**离线导入。** 下载同一个 Release 的 `compose.yaml`、`telebell.docker.toml` 和对应架构的 Docker 归档。ARM64 主机把文件名里的 `amd64` 换成 `arm64`。源码构建见[验证记录](https://github.com/natsume37/telebell/blob/main/VERIFICATION.md)，Dockerfile 依赖打包生成的 `dist/layers/`。
+
+```sh
+unset TELEBELL_IMAGE
+docker load -i telebell-0.1.0-docker-amd64.tar
+```
+
+**启动。** 启动前可编辑 `telebell.container.toml`。Compose 默认只将端口发布到宿主机回环地址。
 
 ```sh
 if [ ! -e telebell.container.toml ]; then cp telebell.docker.toml telebell.container.toml; fi
-docker load -i telebell-0.1.0-docker-amd64.tar
 docker compose config --quiet
 docker compose run --rm --no-deps telebell check
 docker compose up -d
@@ -289,13 +329,15 @@ location / { return 404; }
 
 | 本机命令 | 用途 |
 | --- | --- |
+| `./telebell init` | 首次初始化，使用 `--env` 时生成引用环境变量的配置 |
+| `./telebell send "消息"` | 从环境读取推送密钥，通过 HTTP 提交一次通知 |
 | `./telebell check` | 校验配置和环境变量，不连接 Telegram |
 | `./telebell run` | 启动服务，省略 `run` 效果相同 |
 | `./telebell link` | 在私密交互终端重新生成一次性绑定链接，旧链接立即失效 |
 | `./telebell status` | 离线查看绑定状态、队列汇总和最近完成的通知 |
 | `./telebell status --id 3` | 按接口返回的通知 ID 查看状态和尝试次数，不显示正文 |
 
-命令以解压目录为例。源码构建时请用 `./target/release/telebell`。另开管理终端时需要提供相同的配置和服务端环境变量。所有子命令都支持 `-c 路径` 或 `--config 路径`。
+命令以解压目录为例。源码构建时请用 `./target/release/telebell`。另开管理终端时需要提供相同的配置和服务端环境变量。除 `send` 外，所有子命令都支持 `-c 路径` 或 `--config 路径`。
 
 在 Telegram 中，主人可以私聊发送 `/start` 确认绑定、`/status` 查看运行状态、`/test` 测试推送、`/help` 查看帮助。群聊和其他账号无法管理已绑定的机器人。
 
@@ -336,4 +378,4 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-额外的本机 HTTPS 反向代理测试需要 Python 3 和支持 `-addext` 的 OpenSSL，执行 `cargo test --locked -- --include-ignored` 即可一并运行。跨平台构建、离线打包和各平台实际验证范围见源码仓库的[验证记录](VERIFICATION.md)。
+额外的本机 HTTPS 反向代理测试需要 Python 3 和支持 `-addext` 的 OpenSSL，执行 `cargo test --locked -- --include-ignored` 即可一并运行。跨平台构建、离线打包和各平台实际验证范围见源码仓库的[验证记录](https://github.com/natsume37/telebell/blob/main/VERIFICATION.md)。

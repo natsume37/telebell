@@ -1,4 +1,5 @@
 mod bot;
+mod cli;
 mod config;
 mod db;
 mod http;
@@ -18,12 +19,19 @@ use std::{
 use tokio::{net::TcpListener, time::Instant};
 
 const HELP: &str = "TeleBell · private Telegram notifications
-Usage: telebell [run|check|link|status] [--config PATH] [--id NUMBER]
+Usage: telebell init [--env] [--config PATH]
+       telebell [run|check|link|status] [--config PATH] [--id NUMBER]
+       telebell send [--title TITLE] [--idempotency-key KEY] [--] [TEXT]
+  init     Create a private config interactively, or use --env for env references
+  send     Submit TEXT or piped UTF-8 to TELEBELL_URL using TELEBELL_PUSH_KEY
+           Prints the accepted ID. No server configuration required
   run      Start relay (default)
   check    Validate configuration and environment offline
   link     Rotate a one-time owner link (interactive terminal only)
   status   Read local queue status offline, optionally by notification ID
-Default config: telebell.toml. Start with telebell.example.toml.";
+Default config: telebell.toml. Start with telebell init.
+Default send URL: http://127.0.0.1:8787/notify
+Example: telebell send --title Backup --idempotency-key run-42 \"Task complete\"";
 
 #[tokio::main]
 async fn main() {
@@ -37,7 +45,11 @@ async fn cli() -> Result<()> {
     let mut cmd = None;
     let mut notification = None;
     let mut path = PathBuf::from("telebell.toml");
-    let mut args = std::env::args_os().skip(1);
+    let mut env_only = false;
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|a| a == "send").is_some() {
+        return cli::send(args).await;
+    }
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-V" | "--version") => {
@@ -57,7 +69,8 @@ async fn cli() -> Result<()> {
                     .context("expected a positive notification ID")?;
                 notification = Some(id);
             }
-            Some("run" | "check" | "link" | "status") if cmd.is_none() => cmd = Some(arg),
+            Some("--env") if !env_only => env_only = true,
+            Some("init" | "run" | "check" | "link" | "status") if cmd.is_none() => cmd = Some(arg),
             _ => bail!("{HELP}"),
         }
     }
@@ -66,6 +79,10 @@ async fn cli() -> Result<()> {
         notification.is_none() || action == "status",
         "--id requires status"
     );
+    if action == "init" {
+        return cli::init(&path, env_only);
+    }
+    ensure!(!env_only, "--env requires init");
     let c = Arc::new(Config::load(&path)?);
     let file = c.data_dir.join("telebell.sqlite");
     match action {

@@ -281,6 +281,67 @@ async fn serve(router: Router) -> std::net::SocketAddr {
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     addr
 }
+#[test]
+fn init_writes_only_references_and_refuses_existing_configs() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("本地 测试.toml");
+    cli::init(&file, true).unwrap();
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        include_str!("../telebell.example.toml")
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o077, 0);
+    }
+    fs::write(&file, "keep").unwrap();
+    assert!(cli::init(&file, true).is_err());
+    assert_eq!(fs::read_to_string(file).unwrap(), "keep");
+}
+
+#[tokio::test]
+async fn send_uses_existing_notify_contract_and_deduplication() {
+    let c = Arc::new(cfg(Mode::Polling));
+    let conn = memory(&c);
+    bound(&conn);
+    let db = db::Db::start(conn);
+    let addr = serve(http::routes(c, db.clone(), Instant::now())).await;
+    let url = reqwest::Url::parse(&format!("http://{addr}/notify")).unwrap();
+    let send = |key, content: &str| {
+        cli::submit(
+            url.clone(),
+            key,
+            Some("标题".into()),
+            Some("run-1".into()),
+            content.into(),
+        )
+    };
+    assert_eq!(send(KEY, "完成").await.unwrap(), 1);
+    assert_eq!(send(KEY, "完成").await.unwrap(), 1);
+    assert_eq!(
+        send(KEY, "变更").await.unwrap_err().to_string(),
+        "TeleBell HTTP 409"
+    );
+    assert_eq!(
+        send(HOOK, "完成").await.unwrap_err().to_string(),
+        "TeleBell HTTP 401"
+    );
+    assert_eq!(
+        cli::submit(url, KEY, None, None, "正文".into())
+            .await
+            .unwrap(),
+        2
+    );
+    db.call(|sql| {
+        assert_eq!(state(sql, 1).1.as_deref(), Some("标题\n完成"));
+        assert_eq!(state(sql, 2).1.as_deref(), Some("正文"));
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
 #[derive(Default)]
 struct Mock {
     hook: String,

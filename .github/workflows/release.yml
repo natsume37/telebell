@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+concurrency: release-${{ github.ref }}
+
+jobs:
+  build:
+    if: github.event.created && !github.event.deleted && github.event.repository.private
+    runs-on: macos-15
+    timeout-minutes: 60
+    outputs:
+      artifact: ${{ steps.assets.outputs.artifact-id }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tag against Cargo.toml
+        id: version
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected tag v$version for this commit"
+            exit 1
+          fi
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Test the tagged source
+        run: |
+          export PATH="$(brew --prefix)/opt/openssl/bin:$PATH"
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked -- --include-ignored
+
+      - name: Build and check all release assets
+        run: |
+          rustup target add {aarch64,x86_64}-{apple-darwin,unknown-linux-gnu,unknown-linux-musl,pc-windows-gnullvm}
+          python3 -m venv "$RUNNER_TEMP/tools"
+          source "$RUNNER_TEMP/tools/bin/activate"
+          python -m pip install --only-binary=:all: --require-hashes -r /dev/stdin <<'WHEELS'
+          cargo-zigbuild==0.25.0 --hash=sha256:b4d93c7bc527540bf43f5f6f4e0a1d741ebb361690c481b27e5b036cc39725b5
+          ziglang==0.14.1 --hash=sha256:eae7d46746b8e80a4d1a8369b09f7a6aace973ee39207b1b63cfb6bb086e84dc
+          WHEELS
+          export PATH="$(python -c 'import pathlib,ziglang; print(pathlib.Path(ziglang.__file__).parent)'):$PATH"
+
+          export LLVM_MINGW="$RUNNER_TEMP/llvm-mingw"
+          mkdir "$LLVM_MINGW"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/mingw.tar.xz" \
+            https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-macos-universal.tar.xz
+          echo "b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c  $RUNNER_TEMP/mingw.tar.xz" | shasum -a 256 -c -
+          tar -xf "$RUNNER_TEMP/mingw.tar.xz" --strip-components 1 -C "$LLVM_MINGW"
+
+          zsh scripts/build-release.zsh
+          python tests/check_clients.py target/aarch64-apple-darwin/release/telebell
+          python scripts/package.py
+          python scripts/release.py
+          mkdir assets
+          cp dist/SHA256SUMS assets/
+          while read -r _ file; do cp "dist/$file" assets/; done < dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: assets
+        with:
+          name: release-${{ github.run_attempt }}
+          path: assets/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: assets
+
+      - name: Verify the tag and publish the GitHub Release
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILT_COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          remote=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$GITHUB_REF_NAME" --jq .sha)
+          [[ "$remote" == "$BUILT_COMMIT" ]] || { echo "::error::Tag moved since build"; exit 1; }
+
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            echo "::error::A release or draft already exists. Leaving it unchanged."
+            exit 1
+          fi
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "TeleBell $GITHUB_REF_NAME" "${flags[@]}" \
+            --notes '校验 SHA256SUMS 后解压。首次部署使用 `telebell init` 和 `telebell run`。已有服务可直接用 `telebell send` 或下载单文件客户端。' \
+            ./*

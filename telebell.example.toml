@@ -1,4 +1,4 @@
-# Keep credentials outside this file. "env:NAME" reads a process environment variable.
+# "env:NAME" reads a process environment variable. Keep any file with credentials private.
 bot_token = "env:TELEBELL_BOT_TOKEN"
 # owner_id = 123456789   # optional Telegram user ID, never a group or username
 listen = "127.0.0.1:8787"

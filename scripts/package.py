@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tarfile
 import zipfile
@@ -113,6 +114,7 @@ def image(arch, tag, layer, blobs):
         "config": {
             "User": "65532:65532", "Entrypoint": ["/telebell"], "WorkingDir": "/",
             "ExposedPorts": {"8787/tcp": {}},
+            "Labels": {"org.opencontainers.image.source": "https://github.com/natsume37/telebell"},
         },
         "rootfs": {"type": "layers", "diff_ids": ["sha256:" + sha(layer)]},
         "history": [{"created_by": "TeleBell offline package"}],
@@ -142,8 +144,10 @@ def index(manifests):
 def main():
     version, packages = cargo_metadata()
     common = notices(packages)
-    native = {**common, "README.md": (ROOT / "README.md").read_bytes(),
-              "telebell.example.toml": (ROOT / "telebell.example.toml").read_bytes()}
+    docs = ("README.md", "INTEGRATION.md", "telebell.example.toml")
+    clients = {f"clients/telebell.{ext}": (ROOT / "clients" / f"telebell.{ext}").read_bytes()
+               for ext in ("ts", "py")}
+    native = {**common, **clients, **{name: (ROOT / name).read_bytes() for name in docs}}
     zig_lib = Path(json.loads(subprocess.check_output(["zig", "env"]))["lib_dir"])
     musl = (zig_lib / "libc/musl/COPYRIGHT").read_bytes()
     llvm = (Path(os.environ["LLVM_MINGW"]) / "LICENSE.TXT").read_bytes()
@@ -181,7 +185,12 @@ def main():
     blobs["index.json"] = index([multi])
     blobs["oci-layout"] = encode({"imageLayoutVersion": "1.0.0"})
     save(prefix + ".oci.tar", tar(blobs))
-    save("compose.yaml", (ROOT / "compose.yaml").read_bytes())
+    for name, content in clients.items():
+        save(Path(name).name, content)
+    # Keep the downloaded Compose file in sync with the version in docker load.
+    compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    compose = re.sub(r"\$\{TELEBELL_IMAGE:-telebell:[^}]+\}", "${TELEBELL_IMAGE:-" + tag + "}", compose)
+    save("compose.yaml", compose.encode("utf-8"))
     save("telebell.docker.toml", config)
     (DIST / "SHA256SUMS").write_text("".join(
         f"{value}  {name}\n" for name, value in sorted(checksums.items())), encoding="ascii")

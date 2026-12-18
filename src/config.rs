@@ -75,6 +75,10 @@ impl Default for Config {
     }
 }
 
+pub fn valid_push_key(key: &str) -> bool {
+    (24..=256).contains(&key.len()) && key.bytes().all(|v| v.is_ascii_graphic())
+}
+
 fn token_char(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')
 }
@@ -141,10 +145,7 @@ impl Config {
             );
             resolve(key)?;
             ensure!(
-                (24..=256).contains(&key.len())
-                    && key.bytes().all(|v| v.is_ascii_graphic())
-                    && *key != self.bot_token
-                    && keys.insert(digest(key)),
+                valid_push_key(key) && *key != self.bot_token && keys.insert(digest(key)),
                 "use a unique 24-256 character secret per source"
             );
         }

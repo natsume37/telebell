@@ -28,11 +28,17 @@ struct App {
     limits: Arc<Mutex<HashMap<String, (u64, u32)>>>,
 }
 
+pub const MAX_BODY: usize = 32 * 1024;
+
+pub fn valid_event_id(key: &str) -> bool {
+    (1..=128).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic())
+}
+
 pub fn routes(c: Arc<Config>, db: Db, start: Instant) -> Router {
     let webhook = c.mode == Mode::Webhook;
     let mut router = Router::new().route(
         "/notify",
-        post(notify).layer(DefaultBodyLimit::max(32 * 1024)),
+        post(notify).layer(DefaultBodyLimit::max(MAX_BODY)),
     );
     if webhook {
         router = router.route(
@@ -92,9 +98,7 @@ async fn notify(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Resp
     }
     let key = if headers.contains_key("idempotency-key") {
         match header(&headers, "idempotency-key") {
-            Some(s) if (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic()) => {
-                Some(digest(s))
-            }
+            Some(s) if valid_event_id(s) => Some(digest(s)),
             _ => return fail(Code::BAD_REQUEST, "invalid_event_id"),
         }
     } else {
